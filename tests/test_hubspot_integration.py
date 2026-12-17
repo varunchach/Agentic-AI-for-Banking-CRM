@@ -89,6 +89,21 @@ def _build_mock_hubspot_transport(captured_requests: list[dict]) -> httpx.MockTr
         if request.method == "POST" and request.url.path == "/crm/v3/objects/notes":
             return httpx.Response(201, json={"id": "9901", "properties": body.get("properties", {})})
 
+        if request.method == "GET" and request.url.path == "/crm/v3/pipelines/deals":
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "default",
+                            "stages": [
+                                {"id": "4860619510", "displayOrder": 0, "metadata": {"isClosed": "false"}}
+                            ],
+                        }
+                    ]
+                },
+            )
+
         return httpx.Response(404, json={"message": "Unhandled mock route"})
 
     return httpx.MockTransport(handler)
@@ -139,6 +154,7 @@ def test_hubspot_inbound_sync_and_outbound_push(seeded_app):
 
     deal_req = [r for r in captured if r["path"] == "/crm/v3/objects/deals"][0]
     assert deal_req["auth"] == "Bearer pat-na1-test-token"
+    assert deal_req["body"]["properties"]["dealstage"] == "4860619510"
     assert deal_req["body"]["associations"][0]["to"]["id"] == "701"
 
     note_req = [r for r in captured if r["method"] == "POST" and r["path"] == "/crm/v3/objects/notes"][0]

@@ -90,6 +90,48 @@ class HubSpotCRMConnector(CRMConnector):
         self._transport = transport
         self.pipeline = settings.hubspot_deal_pipeline
         self.deal_stage = settings.hubspot_deal_stage
+        self._resolved_pipeline_stage: tuple[str, str] | None = None
+
+    @staticmethod
+    def _raise_for_hubspot_status(resp: httpx.Response, operation: str) -> None:
+        if resp.status_code < 400:
+            return
+        if resp.status_code == 403:
+            try:
+                err_data = resp.json()
+            except Exception:
+                err_data = {}
+            if err_data.get("category") == "MISSING_SCOPES" or "scopes" in resp.text.lower():
+                raise RuntimeError(
+                    f"HubSpot {operation} blocked (403 MISSING_SCOPES). Enable write scopes "
+                    "`crm.objects.contacts.write` and `crm.objects.deals.write` on your HubSpot key."
+                )
+        resp.raise_for_status()
+
+    def _resolve_deal_stage(self, client: httpx.Client) -> tuple[str, str]:
+        """Auto-discover the portal's open deal stage ID (e.g. '4860619510' on Retail Sales)."""
+        if self._resolved_pipeline_stage is not None:
+            return self._resolved_pipeline_stage
+        try:
+            resp = client.get("/crm/v3/pipelines/deals")
+            if resp.status_code == 200:
+                pipelines = resp.json().get("results", [])
+                chosen = next((p for p in pipelines if p.get("id") == self.pipeline), None)
+                if chosen is None and pipelines:
+                    chosen = pipelines[0]
+                if chosen:
+                    stages = sorted(chosen.get("stages") or [], key=lambda s: s.get("displayOrder", 0))
+                    open_stage = next(
+                        (s for s in stages if str((s.get("metadata") or {}).get("isClosed", "false")).lower() != "true"),
+                        stages[0] if stages else None,
+                    )
+                    if open_stage and open_stage.get("id"):
+                        self._resolved_pipeline_stage = (str(chosen["id"]), str(open_stage["id"]))
+                        return self._resolved_pipeline_stage
+        except Exception:
+            pass
+        self._resolved_pipeline_stage = (self.pipeline, self.deal_stage)
+        return self._resolved_pipeline_stage
 
     @property
     def _token(self) -> str:
@@ -356,7 +398,7 @@ class HubSpotCRMConnector(CRMConnector):
                 return ext_id
 
         create_resp = client.post("/crm/v3/objects/contacts", json={"properties": properties})
-        create_resp.raise_for_status()
+        self._raise_for_hubspot_status(create_resp, "create contact")
         new_id = str(create_resp.json()["id"])
         save_crm_contact_link(
             customer.customer_id, new_id, provider=self.provider, database_url=self.database_url
@@ -408,6 +450,7 @@ class HubSpotCRMConnector(CRMConnector):
 
         with self._client() as client:
             contact_id = self._upsert_hubspot_contact(client, customer)
+            pipeline_id, stage_id = self._resolve_deal_stage(client)
 
             deal_resp = client.post(
                 "/crm/v3/objects/deals",
@@ -415,8 +458,8 @@ class HubSpotCRMConnector(CRMConnector):
                     "properties": {
                         "dealname": deal_name,
                         "amount": deal_amount,
-                        "pipeline": self.pipeline,
-                        "dealstage": self.deal_stage,
+                        "pipeline": pipeline_id,
+                        "dealstage": stage_id,
                         "description": deal_desc,
                     },
                     "associations": [
@@ -429,7 +472,7 @@ class HubSpotCRMConnector(CRMConnector):
                     ],
                 },
             )
-            deal_resp.raise_for_status()
+            self._raise_for_hubspot_status(deal_resp, "create deal")
             deal_id = str(deal_resp.json()["id"])
 
             note_resp = client.post(
@@ -455,7 +498,7 @@ class HubSpotCRMConnector(CRMConnector):
                     ],
                 },
             )
-            note_resp.raise_for_status()
+            self._raise_for_hubspot_status(note_resp, "create note")
             note_id = str(note_resp.json()["id"])
 
         audit_id = f"AUD-{uuid.uuid4().hex[:10]}"
