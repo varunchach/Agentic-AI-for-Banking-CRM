@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinSight RM Copilot — Agentic AI Banking CRM</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Status Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">FS</div>
+        <div>
+          <h1>FinSight RM Copilot</h1>
+          <p class="subtitle">Conversation-Based Agentic AI for Banking CRM</p>
+        </div>
+      </div>
+      <div class="status-pills" id="statusPills">
+        <span class="pill pill-neutral" id="pillDb">CRM DB: Loading...</span>
+        <span class="pill pill-neutral" id="pillMl">ML Model: Loading...</span>
+        <span class="pill pill-neutral" id="pillOpenAi">OpenAI: Checking...</span>
+        <span class="pill pill-neutral" id="pillLangSmith">LangSmith: Checking...</span>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Workspace -->
+    <div class="workspace">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <button class="btn-primary full-width" id="newSessionBtn">+ New RM Conversation</button>
+        <button class="btn-secondary full-width" id="openExplorerBtn">Explore CRM Database (75)</button>
+
+        <div class="sidebar-section">
+          <h3>Demo Use Cases</h3>
+          <div id="demoPromptsList" class="demo-list"></div>
+        </div>
+
+        <div class="sidebar-section sessions-section">
+          <h3>Saved RM Sessions</h3>
+          <div id="sessionsList" class="sessions-list"></div>
+        </div>
+      </aside>
+
+      <!-- Center Conversation Workspace -->
+      <main class="chat-pane">
+        <div id="configWarningBanner" class="warning-banner hidden">
+          <strong>OpenAI API Key Required for Live Reasoning:</strong>
+          Open <code>.env</code> in your project folder and replace
+          <code>your_openai_api_key_here</code> with your OpenAI API key, then restart the server.
+        </div>
+
+        <div id="chatMessages" class="chat-messages">
+          <div class="welcome-card" id="welcomeCard">
+            <h2>Relationship Manager Agentic Copilot</h2>
+            <p>
+              Ask natural-language portfolio questions. The stateful agent graph decomposes your goal,
+              queries 6-month SQLite customer transactions, segments Platinum/Gold relationships,
+              runs a calibrated ML conversion model, retrieves policy offers via hybrid RAG,
+              and validates personalized WhatsApp outreach against banking compliance rules.
+            </p>
+            <div class="welcome-badges">
+              <span>Stateful Multi-Turn Memory</span>
+              <span>SQLite CRM + Hybrid Vector KB</span>
+              <span>NumPy + SciPy Propensity ML</span>
+              <span>Deterministic Compliance Guardrails</span>
+            </div>
+          </div>
+        </div>
+
+        <form class="chat-composer" id="chatForm">
+          <textarea
+            id="chatInput"
+            rows="2"
+            placeholder="Ask your CRM copilot (e.g. 'Find high-value customers likely to convert for a personal loan this month and generate personalized WhatsApp messages')..."
+          ></textarea>
+          <button type="submit" class="btn-primary send-btn" id="sendBtn">Run Agent</button>
+        </form>
+      </main>
+
+      <!-- Right Trace Inspector -->
+      <aside class="trace-pane">
+        <div class="trace-header">
+          <h2>Reasoning &amp; Tool Trace</h2>
+          <span class="trace-meta" id="traceSummary">Awaiting query</span>
+        </div>
+        <div id="traceList" class="trace-list">
+          <div class="trace-empty">
+            Run a query to inspect the Planner task decomposition, each structured tool invocation,
+            execution latency, and final response grounding.
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- CRM Database Explorer Drawer -->
+  <div class="drawer-backdrop hidden" id="explorerDrawer">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h2>SQLite CRM Database Explorer</h2>
+          <p class="subtitle">Live read-only view of seeded customer profiles, tiers, and consent flags</p>
+        </div>
+        <button class="btn-icon" id="closeExplorerBtn" aria-label="Close Explorer">&times;</button>
+      </div>
+      <div class="drawer-toolbar">
+        <input type="text" id="customerSearchInput" placeholder="Filter by name, city, or ID..." />
+        <select id="tierFilterSelect">
+          <option value="">All Tiers</option>
+          <option value="Platinum">Platinum</option>
+          <option value="Gold">Gold</option>
+          <option value="Silver">Silver</option>
+        </select>
+      </div>
+      <div class="drawer-content">
+        <div class="customer-table-wrap">
+          <table class="customer-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Name</th>
+                <th>City</th>
+                <th>Tier</th>
+                <th>Income/mo</th>
+                <th>Avg Bal</th>
+                <th>Score</th>
+                <th>WA Consent</th>
+              </tr>
+            </thead>
+            <tbody id="customerTableBody"></tbody>
+          </table>
+        </div>
+        <div class="customer-detail-card" id="customerDetailCard">
+          <p class="muted">Select a customer row to inspect 6-month transactions and RM notes.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

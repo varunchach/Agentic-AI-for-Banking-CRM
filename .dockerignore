@@ -1,0 +1,13 @@
+.git
+.venv
+venv
+.env
+.env.local
+__pycache__
+*.pyc
+.pytest_cache
+data/*.db
+data/*.db-*
+data/*.joblib
+data/*.pkl
+Agentic AI for Banking CRM-1 4.pdf
