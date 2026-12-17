@@ -26,6 +26,7 @@ def isolated_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "your_openai_api_key_here")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
     monkeypatch.setenv("LANGCHAIN_API_KEY", "your_langsmith_api_key_here")
+    monkeypatch.setenv("HUBSPOT_ACCESS_TOKEN", "your_hubspot_access_token_here")
 
     get_settings.cache_clear()
     reset_engine_cache()

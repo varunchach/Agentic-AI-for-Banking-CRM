@@ -14,6 +14,7 @@ from src.data.database import (
     fetch_transactions_by_customer_ids,
 )
 from src.data.vector_store import SQLiteHybridVectorStore
+from src.integrations.hubspot import HubSpotCRMConnector
 from src.services.compliance import validate_outreach
 from src.services.conversion_model import ConversionModelService
 from src.services.customer_analytics import compute_customer_analytics
@@ -22,6 +23,7 @@ from src.services.segmentation import evaluate_customer_value
 
 _vector_store: SQLiteHybridVectorStore | None = None
 _conversion_service: ConversionModelService | None = None
+_crm_connector: HubSpotCRMConnector | None = None
 
 
 def get_vector_store() -> SQLiteHybridVectorStore:
@@ -38,11 +40,25 @@ def get_conversion_service() -> ConversionModelService:
     return _conversion_service
 
 
+def get_crm_connector() -> HubSpotCRMConnector:
+    global _crm_connector
+    if _crm_connector is None:
+        _crm_connector = HubSpotCRMConnector()
+    return _crm_connector
+
+
+def set_crm_connector(connector: HubSpotCRMConnector | None) -> None:
+    """Allow unit tests to inject a mock-transport HubSpot connector."""
+    global _crm_connector
+    _crm_connector = connector
+
+
 def reset_tool_singletons() -> None:
     """Reset tool singletons (used when switching DB/artifact paths in tests)."""
-    global _vector_store, _conversion_service
+    global _vector_store, _conversion_service, _crm_connector
     _vector_store = None
     _conversion_service = None
+    _crm_connector = None
 
 
 def _load_customer_bundle(customer_ids: list[str] | None = None):
@@ -366,6 +382,75 @@ def validate_whatsapp_outreach(drafts: list[DraftItem]) -> str:
     return json.dumps({"reports": reports}, indent=2)
 
 
+class SyncCRMInput(BaseModel):
+    limit: int = Field(default=50, ge=1, le=100, description="Max contacts/notes to sync from HubSpot")
+
+
+@tool("sync_crm_contacts_and_notes", args_schema=SyncCRMInput)
+def sync_crm_contacts_and_notes(limit: int = 50) -> str:
+    """Pull latest Contacts and RM Notes from external HubSpot CRM into local SQLite."""
+    connector = get_crm_connector()
+    if not connector.is_configured:
+        return json.dumps(
+            {
+                "status": "NOT_CONFIGURED",
+                "message": "HUBSPOT_ACCESS_TOKEN is not configured in .env; using local SQLite CRM records.",
+            }
+        )
+    try:
+        res = connector.sync_contacts_and_notes(limit=limit)
+        return json.dumps(res, indent=2)
+    except Exception as exc:
+        return json.dumps({"status": "ERROR", "error": str(exc)})
+
+
+class LogRMActionCRMInput(BaseModel):
+    customer_id: str = Field(description="Local customer ID (e.g. CUST-1001)")
+    recommended_product: str = Field(description="Recommended banking product name")
+    offer_amount: float | None = Field(default=None, description="Indicative offer amount in INR")
+    conversion_probability_pct: int = Field(default=0, ge=0, le=100, description="Predicted conversion %")
+    top_drivers: list[str] = Field(default_factory=list, description="Key conversion drivers")
+    outreach_message: str = Field(default="", description="Validated WhatsApp draft (empty if blocked)")
+    compliance_status: str = Field(default="PASS", description="PASS, WARNING, or BLOCKED")
+    compliance_notes: str = Field(default="", description="Violations or fallback channel note")
+
+
+@tool("log_rm_action_to_crm", args_schema=LogRMActionCRMInput)
+def log_rm_action_to_crm(
+    customer_id: str,
+    recommended_product: str,
+    offer_amount: float | None = None,
+    conversion_probability_pct: int = 0,
+    top_drivers: list[str] | None = None,
+    outreach_message: str = "",
+    compliance_status: str = "PASS",
+    compliance_notes: str = "",
+) -> str:
+    """Push qualified lead, HubSpot Deal, and compliance-checked RM Note back to HubSpot CRM."""
+    connector = get_crm_connector()
+    if not connector.is_configured:
+        return json.dumps(
+            {
+                "status": "NOT_CONFIGURED",
+                "message": "HUBSPOT_ACCESS_TOKEN is not configured in .env; skipping external CRM write-back.",
+            }
+        )
+    try:
+        res = connector.push_lead_and_outreach(
+            customer_id=customer_id,
+            recommended_product=recommended_product,
+            offer_amount=offer_amount,
+            conversion_probability_pct=conversion_probability_pct,
+            top_drivers=top_drivers,
+            outreach_message=outreach_message,
+            compliance_status=compliance_status,
+            compliance_notes=compliance_notes,
+        )
+        return json.dumps(res, indent=2)
+    except Exception as exc:
+        return json.dumps({"status": "ERROR", "error": str(exc)})
+
+
 CRM_TOOLS = [
     query_customers_and_transactions,
     identify_high_value_customers,
@@ -374,4 +459,6 @@ CRM_TOOLS = [
     search_product_and_policy_kb,
     recommend_suitable_products,
     validate_whatsapp_outreach,
+    sync_crm_contacts_and_notes,
+    log_rm_action_to_crm,
 ]

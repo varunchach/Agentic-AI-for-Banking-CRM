@@ -22,6 +22,7 @@
         <span class="pill pill-neutral" id="pillMl">ML Model: Loading...</span>
         <span class="pill pill-neutral" id="pillOpenAi">OpenAI: Checking...</span>
         <span class="pill pill-neutral" id="pillLangSmith">LangSmith: Checking...</span>
+        <span class="pill pill-neutral" id="pillHubSpot">HubSpot: Checking...</span>
       </div>
     </header>
 
@@ -31,6 +32,15 @@
       <aside class="sidebar">
         <button class="btn-primary full-width" id="newSessionBtn">+ New RM Conversation</button>
         <button class="btn-secondary full-width" id="openExplorerBtn">Explore CRM Database (75)</button>
+
+        <div class="sidebar-section">
+          <h3>HubSpot CRM Sync</h3>
+          <div class="crm-actions">
+            <button class="btn-secondary full-width" id="syncHubSpotBtn">Sync Contacts &amp; Notes</button>
+            <button class="btn-secondary full-width" id="seedHubSpotBtn">Seed 8 Personas to HubSpot</button>
+            <div id="crmStatusNote" class="crm-status-note hidden"></div>
+          </div>
+        </div>
 
         <div class="sidebar-section">
           <h3>Demo Use Cases</h3>

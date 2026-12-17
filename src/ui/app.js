@@ -86,6 +86,15 @@ async function fetchHealth() {
     pillLs.textContent = "LangSmith: Off";
     pillLs.className = "pill pill-neutral";
   }
+
+  const pillHs = el("pillHubSpot");
+  if (data.hubspot_configured) {
+    pillHs.textContent = "HubSpot: Token Configured";
+    pillHs.className = "pill pill-ok";
+  } else {
+    pillHs.textContent = "HubSpot: Add Token in .env";
+    pillHs.className = "pill pill-warn";
+  }
 }
 
 async function loadDemoPrompts() {
@@ -240,6 +249,10 @@ function appendAssistantResponse(resp) {
             <div class="offer-pill">
               <strong>${escapeHtml(lead.recommended_product)}:</strong> ${escapeHtml(lead.offer_summary)}
             </div>
+            <button type="button" class="push-crm-btn" data-push-cid="${escapeHtml(lead.customer_id)}">
+              Push Deal &amp; Note to HubSpot
+            </button>
+            <div class="push-crm-result hidden" data-push-status="${escapeHtml(lead.customer_id)}"></div>
           </div>
         `;
       })
@@ -250,6 +263,16 @@ function appendAssistantResponse(resp) {
         <div class="leads-grid">${leadsHtml}</div>
       </div>
     `;
+
+    card.querySelectorAll(".push-crm-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = btn.getAttribute("data-push-cid");
+        const leadObj = (resp.leads || []).find((l) => l.customer_id === cid);
+        const msgObj = (resp.outreach_messages || []).find((m) => m.customer_id === cid);
+        const statusEl = card.querySelector(`[data-push-status="${cid}"]`);
+        pushLeadToHubSpot(btn, statusEl, leadObj, msgObj);
+      });
+    });
   }
 
   // 4. WhatsApp Outreach & Compliance Guardrails
@@ -466,6 +489,99 @@ async function loadCustomerDetail(cid) {
   `;
 }
 
+function showCrmNote(text, isError = false) {
+  const note = el("crmStatusNote");
+  note.textContent = text;
+  note.className = isError ? "crm-status-note crm-err" : "crm-status-note";
+}
+
+function parseOfferAmount(offerText) {
+  const match = String(offerText || "").replace(/,/g, "").match(/(\d{5,8})/);
+  return match ? Number(match[1]) : null;
+}
+
+async function syncFromHubSpot() {
+  const btn = el("syncHubSpotBtn");
+  btn.disabled = true;
+  showCrmNote("Syncing Contacts & Notes from HubSpot...");
+  try {
+    const res = await fetch("/api/crm/sync", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      showCrmNote(data.detail || "HubSpot sync failed.", true);
+      return;
+    }
+    showCrmNote(
+      `Synced ${data.fetched_contacts} contacts (+${data.imported_contacts} new, ${data.updated_contacts} updated) & ${data.imported_notes} notes.`
+    );
+    state.customersCache = [];
+    fetchHealth();
+  } catch (err) {
+    showCrmNote(`Network error: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function seedHubSpot() {
+  const btn = el("seedHubSpotBtn");
+  btn.disabled = true;
+  showCrmNote("Seeding 8 anchor personas to HubSpot...");
+  try {
+    const res = await fetch("/api/crm/seed-hubspot", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      showCrmNote(data.detail || "HubSpot seeding failed.", true);
+      return;
+    }
+    showCrmNote(`Seeded ${data.seeded_count} banking personas & RM notes to HubSpot.`);
+  } catch (err) {
+    showCrmNote(`Network error: ${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function pushLeadToHubSpot(btn, statusEl, lead, msg) {
+  if (!lead) return;
+  btn.disabled = true;
+  btn.textContent = "Pushing to HubSpot...";
+  try {
+    const res = await fetch("/api/crm/push-lead", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        customer_id: lead.customer_id,
+        recommended_product: lead.recommended_product,
+        offer_amount: parseOfferAmount(lead.offer_summary),
+        conversion_probability_pct: lead.conversion_probability_pct,
+        top_drivers: lead.top_drivers || [],
+        outreach_message: msg?.message_text || "",
+        compliance_status: msg?.compliance_status || "PASS",
+        compliance_notes: (msg?.compliance_violations || []).join("; "),
+      }),
+    });
+    const data = await res.json();
+    statusEl.classList.remove("hidden");
+    if (!res.ok) {
+      statusEl.className = "push-crm-result err";
+      statusEl.textContent = data.detail || "Push failed.";
+      btn.textContent = "Retry Push to HubSpot";
+      btn.disabled = false;
+      return;
+    }
+    statusEl.className = "push-crm-result";
+    statusEl.textContent = `Logged to HubSpot! Deal #${data.deal_id} • Note #${data.note_id}`;
+    btn.textContent = "Synced to HubSpot";
+  } catch (err) {
+    statusEl.classList.remove("hidden");
+    statusEl.className = "push-crm-result err";
+    statusEl.textContent = `Network error: ${err.message}`;
+    btn.textContent = "Retry Push to HubSpot";
+    btn.disabled = false;
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   fetchHealth();
   loadDemoPrompts();
@@ -480,6 +596,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   el("newSessionBtn").addEventListener("click", startNewSession);
   el("openExplorerBtn").addEventListener("click", openExplorer);
+  el("syncHubSpotBtn").addEventListener("click", syncFromHubSpot);
+  el("seedHubSpotBtn").addEventListener("click", seedHubSpot);
   el("closeExplorerBtn").addEventListener("click", () => el("explorerDrawer").classList.add("hidden"));
   el("customerSearchInput").addEventListener("input", renderCustomerTable);
   el("tierFilterSelect").addEventListener("change", renderCustomerTable);

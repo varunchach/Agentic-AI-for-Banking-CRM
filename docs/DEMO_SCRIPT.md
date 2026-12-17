@@ -35,7 +35,12 @@ Use this timed guide when recording the 5–10 minute assignment demo video.
 
 ---
 
-## 6:00 – 7:30 | Architecture Trade-offs, LangSmith & Wrap-Up
+## 6:00 – 7:00 | Bi-Directional HubSpot CRM Integration (Optional Live Demo)
+- If `HUBSPOT_ACCESS_TOKEN` is configured, click **Sync Contacts & Notes** in the left sidebar to pull live HubSpot contacts/notes into SQLite, then click **Push Deal & Note to HubSpot** on a qualified lead card to create an associated **HubSpot Deal** and **RM Note** in real time.
+
+---
+
+## 7:00 – 8:00 | Architecture Trade-offs, LangSmith & Wrap-Up
 - Open your **LangSmith (`ai-assignment`)** dashboard in another tab (optional) to show live end-to-end trace spans.
 - Summarize key trade-offs from `README.md`:
   - SQLite zero-setup portability vs. Postgres + `pgvector` for multi-RM enterprise scale.

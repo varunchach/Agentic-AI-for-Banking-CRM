@@ -86,3 +86,22 @@ class ChatSession(BaseModel):
     created_at: datetime
     updated_at: datetime
     messages_json: str = "[]"
+
+
+class CRMContactLink(BaseModel):
+    customer_id: str
+    provider: str
+    external_contact_id: str
+    synced_at: datetime
+
+
+class CRMSyncAudit(BaseModel):
+    audit_id: str
+    provider: str
+    direction: str  # inbound | outbound
+    action: str
+    customer_id: str | None = None
+    external_id: str | None = None
+    status: str
+    details_json: str = "{}"
+    created_at: datetime

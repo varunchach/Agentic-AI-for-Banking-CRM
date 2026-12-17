@@ -31,6 +31,13 @@ flowchart TD
         T --> T5["search_product_and_policy_kb"]
         T --> T6["recommend_suitable_products"]
         T --> T7["validate_whatsapp_outreach"]
+        T --> T8["sync_crm_contacts_and_notes"]
+        T --> T9["log_rm_action_to_crm"]
+    end
+
+    subgraph ExternalCRM["External CRM Integration (src/integrations/hubspot.py)"]
+        T8 --> HS["HubSpot CRM v3 API (Contacts, Deals, Notes)"]
+        T9 --> HS
     end
 
     subgraph Services["Deterministic Domain & ML Services (src/services/)"]
@@ -88,7 +95,7 @@ sequenceDiagram
 
 ## 3. Tool Design & Usage
 
-All domain logic is decoupled from the LLM inside `src/services/` and exposed via 7 strictly typed `@tool` definitions in `src/tools/crm_tools.py`:
+All domain logic is decoupled from the LLM inside `src/services/` and exposed via 9 strictly typed `@tool` definitions in `src/tools/crm_tools.py`:
 
 | Tool Name | Purpose | Underlying Engine / Store | Key Outputs |
 | :--- | :--- | :--- | :--- |
@@ -99,6 +106,8 @@ All domain logic is decoupled from the LLM inside `src/services/` and exposed vi
 | `search_product_and_policy_kb` | Retrieve product rules, monthly offers & outreach policies | `SQLiteHybridVectorStore` (OpenAI embeddings or TF-IDF fallback) | Ranked policy/offer chunks + relevance scores |
 | `recommend_suitable_products` | Deterministic product eligibility & offer pricing | `product_engine.py` | Eligible products, max loan limit, indicative APR, monthly promo |
 | `validate_whatsapp_outreach` | Mandatory pre-send compliance verification | `compliance.py` | `PASS` / `WARNING` / `BLOCKED`, violations, fallback action |
+| `sync_crm_contacts_and_notes` | Inbound sync of live Contacts & Notes from external CRM | `integrations/hubspot.py` (HubSpot CRM v3) -> SQLite | Synced customer IDs, imported/updated counts, audit ID |
+| `log_rm_action_to_crm` | Outbound write-back of Deal + compliance-checked Note | `integrations/hubspot.py` (HubSpot CRM v3) + `crm_sync_audit` | HubSpot Contact ID, Deal ID, Note ID, audit trail |
 
 ---
 
@@ -155,8 +164,15 @@ All domain logic is decoupled from the LLM inside `src/services/` and exposed vi
    ```env
    OPENAI_API_KEY=sk-your-actual-openai-key
    OPENAI_MODEL=gpt-4o-mini
+   # Optional: HubSpot Free Private App Token for bi-directional CRM sync
+   HUBSPOT_ACCESS_TOKEN=pat-na1-your-hubspot-token
    ```
    *(Optional: add `LANGCHAIN_API_KEY` for LangSmith tracing under project `ai-assignment`.)*
+
+   **HubSpot Free CRM Setup (Optional):**
+   1. Create a free HubSpot developer/CRM account and go to **Settings → Integrations → Private Apps → Create a private app**.
+   2. Enable scopes: `crm.objects.contacts.read`, `crm.objects.contacts.write`, `crm.objects.deals.read`, `crm.objects.deals.write`, plus Sales/Notes engagement scopes (`crm.objects.notes.read` / `crm.objects.notes.write` or `sales-email-read`).
+   3. Copy the Private App token (`pat-...`) into `HUBSPOT_ACCESS_TOKEN` in `.env`, then use **Seed 8 Personas to HubSpot**, **Sync Contacts & Notes**, or **Push Deal & Note to HubSpot** directly from the UI.
 
 4. **Start the application**
    ```bash

@@ -19,6 +19,7 @@ from src.agent.graph import BankingCRMAgent
 from src.config import configure_langsmith_env, get_settings
 from src.data.database import (
     delete_chat_session,
+    fetch_crm_audit_logs,
     fetch_customer_by_id,
     fetch_customers,
     fetch_notes_by_customer_ids,
@@ -32,7 +33,7 @@ from src.data.database import (
 from src.data.seed import seed_database_if_empty
 from src.services.customer_analytics import compute_customer_analytics
 from src.services.segmentation import evaluate_customer_value
-from src.tools.crm_tools import get_conversion_service, get_vector_store
+from src.tools.crm_tools import get_conversion_service, get_crm_connector, get_vector_store
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -71,6 +72,15 @@ DEMO_PROMPTS = [
         "prompt": (
             "Give me a complete pre-call RM brief on Priya Sharma including recent transactions, "
             "conversion drivers, eligible personal loan terms, and a compliant WhatsApp follow-up message."
+        ),
+    },
+    {
+        "id": "uc5_hubspot_sync_push",
+        "label": "UC5: Sync HubSpot & Log Qualified Deal",
+        "tag": "CRM Integration",
+        "prompt": (
+            "Sync latest contacts and notes from HubSpot CRM, identify the top personal loan lead, "
+            "validate a personalized WhatsApp message, and log the Deal and outreach note back to HubSpot."
         ),
     },
 ]
@@ -138,6 +148,17 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2500, description="RM natural language query")
 
 
+class CRMPushLeadRequest(BaseModel):
+    customer_id: str = Field(..., description="Local customer ID (e.g. CUST-1001)")
+    recommended_product: str = Field(..., description="Recommended banking product name")
+    offer_amount: float | None = Field(default=None, description="Estimated offer value in INR")
+    conversion_probability_pct: int = Field(default=0, ge=0, le=100)
+    top_drivers: list[str] = Field(default_factory=list)
+    outreach_message: str = Field(default="")
+    compliance_status: str = Field(default="PASS")
+    compliance_notes: str = Field(default="")
+
+
 @app.get("/", include_in_schema=False)
 def serve_index():
     index_path = UI_DIR / "index.html"
@@ -168,6 +189,7 @@ def health_check():
         "openai_model": settings.openai_model,
         "langsmith_enabled": settings.langsmith_enabled,
         "langsmith_project": settings.langchain_project,
+        "hubspot_configured": settings.has_valid_hubspot_key,
     }
 
 
@@ -345,3 +367,99 @@ def chat_endpoint(payload: ChatRequest):
         )
 
     return turn_result.model_dump()
+
+
+@app.get("/api/crm/status")
+def crm_status():
+    connector = get_crm_connector()
+    conn_info = connector.check_connection()
+    audits = fetch_crm_audit_logs(limit=10)
+    return {
+        **conn_info,
+        "audit_count": len(audits),
+        "recent_audits": [
+            {
+                "audit_id": a.audit_id,
+                "direction": a.direction,
+                "action": a.action,
+                "customer_id": a.customer_id,
+                "external_id": a.external_id,
+                "status": a.status,
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in audits
+        ],
+    }
+
+
+@app.get("/api/crm/audit")
+def crm_audit_logs(limit: int = 25):
+    audits = fetch_crm_audit_logs(limit=limit)
+    return {
+        "count": len(audits),
+        "audits": [
+            {
+                "audit_id": a.audit_id,
+                "provider": a.provider,
+                "direction": a.direction,
+                "action": a.action,
+                "customer_id": a.customer_id,
+                "external_id": a.external_id,
+                "status": a.status,
+                "details": json.loads(a.details_json or "{}"),
+                "created_at": a.created_at.isoformat(),
+            }
+            for a in audits
+        ],
+    }
+
+
+def _require_hubspot_configured():
+    connector = get_crm_connector()
+    if not connector.is_configured:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "HUBSPOT_ACCESS_TOKEN is not configured yet. Add your HubSpot Private App token "
+                "to `.env` (HUBSPOT_ACCESS_TOKEN=pat-...) and restart the server."
+            ),
+        )
+    return connector
+
+
+@app.post("/api/crm/sync")
+def crm_sync(limit: int = 50):
+    connector = _require_hubspot_configured()
+    try:
+        return connector.sync_contacts_and_notes(limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"HubSpot sync failed: {exc}") from exc
+
+
+@app.post("/api/crm/push-lead")
+def crm_push_lead(payload: CRMPushLeadRequest):
+    connector = _require_hubspot_configured()
+    try:
+        return connector.push_lead_and_outreach(
+            customer_id=payload.customer_id,
+            recommended_product=payload.recommended_product,
+            offer_amount=payload.offer_amount,
+            conversion_probability_pct=payload.conversion_probability_pct,
+            top_drivers=payload.top_drivers,
+            outreach_message=payload.outreach_message,
+            compliance_status=payload.compliance_status,
+            compliance_notes=payload.compliance_notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"HubSpot push failed: {exc}") from exc
+
+
+@app.post("/api/crm/seed-hubspot")
+def crm_seed_hubspot(limit: int = 8):
+    connector = _require_hubspot_configured()
+    try:
+        return connector.seed_anchor_contacts(limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"HubSpot seeding failed: {exc}") from exc

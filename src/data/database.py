@@ -11,6 +11,8 @@ from pathlib import Path
 from src.config import get_settings
 from src.data.models import (
     ChatSession,
+    CRMContactLink,
+    CRMSyncAudit,
     Customer,
     HistoricalCampaignOutcome,
     KnowledgeChunk,
@@ -104,6 +106,26 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     messages_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS crm_contact_links (
+    customer_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    external_contact_id TEXT NOT NULL,
+    synced_at TEXT NOT NULL,
+    FOREIGN KEY (customer_id) REFERENCES customers(customer_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS crm_sync_audit (
+    audit_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    action TEXT NOT NULL,
+    customer_id TEXT,
+    external_id TEXT,
+    status TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
 );
 """
 
@@ -436,3 +458,180 @@ def delete_chat_session(session_id: str, database_url: str | None = None) -> boo
     with db_connection(database_url) as conn:
         cur = conn.execute("DELETE FROM chat_sessions WHERE session_id = ?", (session_id,))
         return cur.rowcount > 0
+
+
+def get_crm_contact_link(
+    customer_id: str, provider: str = "hubspot", database_url: str | None = None
+) -> CRMContactLink | None:
+    with db_connection(database_url) as conn:
+        r = conn.execute(
+            "SELECT * FROM crm_contact_links WHERE customer_id = ? AND provider = ?",
+            (customer_id, provider),
+        ).fetchone()
+    if r is None:
+        return None
+    return CRMContactLink(
+        customer_id=r["customer_id"],
+        provider=r["provider"],
+        external_contact_id=r["external_contact_id"],
+        synced_at=datetime.fromisoformat(r["synced_at"]),
+    )
+
+
+def save_crm_contact_link(
+    customer_id: str,
+    external_contact_id: str,
+    provider: str = "hubspot",
+    database_url: str | None = None,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_connection(database_url) as conn:
+        conn.execute(
+            """
+            INSERT INTO crm_contact_links (customer_id, provider, external_contact_id, synced_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(customer_id) DO UPDATE SET
+                provider = excluded.provider,
+                external_contact_id = excluded.external_contact_id,
+                synced_at = excluded.synced_at
+            """,
+            (customer_id, provider, external_contact_id, now_iso),
+        )
+
+
+def find_customer_by_external_id_or_name(
+    external_contact_id: str,
+    full_name: str,
+    provider: str = "hubspot",
+    database_url: str | None = None,
+) -> Customer | None:
+    with db_connection(database_url) as conn:
+        link_row = conn.execute(
+            "SELECT customer_id FROM crm_contact_links WHERE external_contact_id = ? AND provider = ?",
+            (external_contact_id, provider),
+        ).fetchone()
+        if link_row is not None:
+            return fetch_customer_by_id(link_row["customer_id"], database_url=database_url)
+
+        name_row = conn.execute(
+            "SELECT * FROM customers WHERE LOWER(full_name) = ? LIMIT 1",
+            (full_name.strip().lower(),),
+        ).fetchone()
+        if name_row is not None:
+            return _row_to_customer(name_row)
+    return None
+
+
+def upsert_customer_from_crm(customer: Customer, database_url: str | None = None) -> None:
+    with db_connection(database_url) as conn:
+        conn.execute(
+            """
+            INSERT INTO customers (
+                customer_id, full_name, phone_masked, age, city, occupation, employer_tier,
+                monthly_income, avg_monthly_balance, aum, credit_score, relationship_tenure_months,
+                existing_products_json, existing_emi_monthly, credit_card_utilization_pct,
+                whatsapp_opt_in, dnd_registered, preferred_language, preferred_channel,
+                rm_assigned, last_contact_days_ago
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(customer_id) DO UPDATE SET
+                full_name = excluded.full_name,
+                city = excluded.city,
+                occupation = excluded.occupation,
+                employer_tier = excluded.employer_tier,
+                monthly_income = excluded.monthly_income
+            """,
+            (
+                customer.customer_id,
+                customer.full_name,
+                customer.phone_masked,
+                customer.age,
+                customer.city,
+                customer.occupation,
+                customer.employer_tier,
+                customer.monthly_income,
+                customer.avg_monthly_balance,
+                customer.aum,
+                customer.credit_score,
+                customer.relationship_tenure_months,
+                customer.existing_products_json,
+                customer.existing_emi_monthly,
+                customer.credit_card_utilization_pct,
+                1 if customer.whatsapp_opt_in else 0,
+                1 if customer.dnd_registered else 0,
+                customer.preferred_language,
+                customer.preferred_channel,
+                customer.rm_assigned,
+                customer.last_contact_days_ago,
+            ),
+        )
+
+
+def insert_rm_note_if_new(note: RMInteractionNote, database_url: str | None = None) -> bool:
+    with db_connection(database_url) as conn:
+        existing = conn.execute(
+            "SELECT note_id FROM rm_interaction_notes WHERE note_id = ?", (note.note_id,)
+        ).fetchone()
+        if existing is not None:
+            return False
+        conn.execute(
+            """
+            INSERT INTO rm_interaction_notes (
+                note_id, customer_id, note_date, channel, summary, life_event_tag, sentiment
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                note.note_id,
+                note.customer_id,
+                note.note_date.isoformat(),
+                note.channel,
+                note.summary,
+                note.life_event_tag,
+                note.sentiment,
+            ),
+        )
+        return True
+
+
+def record_crm_audit(
+    *,
+    audit_id: str,
+    provider: str,
+    direction: str,
+    action: str,
+    customer_id: str | None,
+    external_id: str | None,
+    status: str,
+    details_json: str,
+    database_url: str | None = None,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_connection(database_url) as conn:
+        conn.execute(
+            """
+            INSERT INTO crm_sync_audit (
+                audit_id, provider, direction, action, customer_id, external_id, status, details_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (audit_id, provider, direction, action, customer_id, external_id, status, details_json, now_iso),
+        )
+
+
+def fetch_crm_audit_logs(limit: int = 25, database_url: str | None = None) -> list[CRMSyncAudit]:
+    with db_connection(database_url) as conn:
+        rows = conn.execute(
+            "SELECT * FROM crm_sync_audit ORDER BY created_at DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+    return [
+        CRMSyncAudit(
+            audit_id=r["audit_id"],
+            provider=r["provider"],
+            direction=r["direction"],
+            action=r["action"],
+            customer_id=r["customer_id"],
+            external_id=r["external_id"],
+            status=r["status"],
+            details_json=r["details_json"],
+            created_at=datetime.fromisoformat(r["created_at"]),
+        )
+        for r in rows
+    ]

@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     langchain_api_key: str = "your_langsmith_api_key_here"
     langchain_project: str = "ai-assignment"
 
+    hubspot_access_token: str = "your_hubspot_access_token_here"
+    hubspot_base_url: str = "https://api.hubapi.com"
+    hubspot_deal_pipeline: str = "default"
+    hubspot_deal_stage: str = "appointmentscheduled"
+
     @property
     def data_dir(self) -> Path:
         return PROJECT_ROOT / "data"
@@ -65,6 +70,10 @@ class Settings(BaseSettings):
     @property
     def langsmith_enabled(self) -> bool:
         return self.has_valid_langsmith_key and self.langchain_tracing_v2.lower() == "true"
+
+    @property
+    def has_valid_hubspot_key(self) -> bool:
+        return not _is_placeholder(self.hubspot_access_token)
 
 
 @lru_cache

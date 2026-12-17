@@ -24,7 +24,7 @@ def test_health_ui_and_customers_endpoints(seeded_app):
 
         r_prompts = client.get("/api/demo-prompts")
         assert r_prompts.status_code == 200
-        assert len(r_prompts.json()["prompts"]) == 4
+        assert len(r_prompts.json()["prompts"]) == 5
 
         r_custs = client.get("/api/customers?tier=Platinum")
         assert r_custs.status_code == 200
