@@ -20,8 +20,6 @@ htmlcov/
 data/*.db
 data/*.db-shm
 data/*.db-wal
-data/*.joblib
-data/*.pkl
 data/*.json
 
 # Local assignment brief PDF

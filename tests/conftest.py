@@ -9,7 +9,6 @@ import pytest
 
 from src.api.main import bootstrap_application, set_agent
 from src.config import get_settings
-from src.data.database import reset_engine_cache
 from src.tools.crm_tools import reset_tool_singletons
 
 
@@ -29,7 +28,6 @@ def isolated_env(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("HUBSPOT_ACCESS_TOKEN", "your_hubspot_access_token_here")
 
     get_settings.cache_clear()
-    reset_engine_cache()
     reset_tool_singletons()
     set_agent(None)
 
@@ -41,7 +39,6 @@ def isolated_env(tmp_path: Path, monkeypatch):
 
     set_agent(None)
     reset_tool_singletons()
-    reset_engine_cache()
     get_settings.cache_clear()
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
 

@@ -208,7 +208,26 @@ Tests run 100% offline using isolated temporary SQLite databases and a determini
 
 ---
 
-## 7. Demo Scenarios (For 5–10 Min Walkthrough)
+## 7. Repository Structure
+
+```text
+├── src/
+│   ├── agent/            # Stateful Planner -> Agent <-> Tools -> Synthesizer graph & SQLite checkpointer
+│   ├── api/              # FastAPI app factory (main.py) & modular REST routes (routes.py)
+│   ├── data/             # SQLite repository, deterministic 75-customer seeder, hybrid vector KB & docs
+│   ├── integrations/     # Pluggable CRMConnector & HubSpot CRM v3 bi-directional adapter
+│   ├── services/         # Pure domain logic: analytics, segmentation, ML propensity, products, compliance
+│   ├── tools/            # 9 typed LangChain tools bridging the agent and services/CRM
+│   └── ui/               # Zero-build Web Dashboard (HTML/CSS/JS) with Trace Inspector & CRM Explorer
+├── docs/DEMO_SCRIPT.md   # Timed 7–8 min video walkthrough guide
+├── tests/                # Offline pytest suite (services, tools, multi-turn graph, API, HubSpot mock)
+├── Dockerfile
+├── docker-compose.yml
+├── requirements.txt
+└── .env.example
+```
+
+## 8. Demo Scenarios (For 5–10 Min Walkthrough)
 
 The UI includes one-click demo buttons and a timed walkthrough guide in [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) covering:
 1. **Use Case 1 (Core Prompt)**: Identifying high-value Personal Loan prospects for this month + compliant personalized WhatsApp messages.

@@ -1,11 +1,11 @@
-"""Zero-setup SQLite persistence layer using Python stdlib sqlite3."""
+"""Zero-setup SQLite persistence layer using Python stdlib `sqlite3` + Pydantic v2."""
 
 from __future__ import annotations
 
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.config import get_settings
@@ -19,6 +19,10 @@ from src.data.models import (
     RMInteractionNote,
     Transaction,
 )
+
+# ---------------------------------------------------------------------------
+# Schema & Connection Management
+# ---------------------------------------------------------------------------
 
 SCHEMA_DDL = """
 CREATE TABLE IF NOT EXISTS customers (
@@ -132,27 +136,19 @@ CREATE TABLE IF NOT EXISTS crm_sync_audit (
 
 def _resolve_sqlite_path(database_url: str | None = None) -> Path:
     url = database_url or get_settings().database_url
-    if url.startswith("sqlite:///"):
-        raw = url[len("sqlite:///") :]
-    elif url.startswith("sqlite://"):
-        raw = url[len("sqlite://") :]
-    else:
-        raw = url
-    path = Path(raw)
+    for prefix in ("sqlite:///", "sqlite://"):
+        if url.startswith(prefix):
+            url = url[len(prefix) :]
+            break
+    path = Path(url)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
 
 
-def reset_engine_cache() -> None:
-    """No-op compatibility hook retained for isolated test fixtures."""
-    return None
-
-
 @contextmanager
 def db_connection(database_url: str | None = None) -> Generator[sqlite3.Connection, None, None]:
-    """Yield a sqlite3 connection with Row factory, foreign keys, and transaction handling."""
-    db_path = _resolve_sqlite_path(database_url)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    """Yield a transactional sqlite3 connection with FK enforcement enabled."""
+    conn = sqlite3.connect(str(_resolve_sqlite_path(database_url)), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     try:
@@ -166,61 +162,15 @@ def db_connection(database_url: str | None = None) -> Generator[sqlite3.Connecti
 
 
 def init_db(database_url: str | None = None) -> None:
-    """Create all SQLite tables and indexes if they do not exist."""
+    """Create SQLite tables and indexes if missing."""
     get_settings().data_dir.mkdir(parents=True, exist_ok=True)
     with db_connection(database_url) as conn:
         conn.executescript(SCHEMA_DDL)
 
 
-def _row_to_customer(row: sqlite3.Row) -> Customer:
-    return Customer(
-        customer_id=row["customer_id"],
-        full_name=row["full_name"],
-        phone_masked=row["phone_masked"],
-        age=int(row["age"]),
-        city=row["city"],
-        occupation=row["occupation"],
-        employer_tier=row["employer_tier"],
-        monthly_income=float(row["monthly_income"]),
-        avg_monthly_balance=float(row["avg_monthly_balance"]),
-        aum=float(row["aum"]),
-        credit_score=int(row["credit_score"]),
-        relationship_tenure_months=int(row["relationship_tenure_months"]),
-        existing_products_json=row["existing_products_json"],
-        existing_emi_monthly=float(row["existing_emi_monthly"]),
-        credit_card_utilization_pct=float(row["credit_card_utilization_pct"]),
-        whatsapp_opt_in=bool(row["whatsapp_opt_in"]),
-        dnd_registered=bool(row["dnd_registered"]),
-        preferred_language=row["preferred_language"],
-        preferred_channel=row["preferred_channel"],
-        rm_assigned=row["rm_assigned"],
-        last_contact_days_ago=int(row["last_contact_days_ago"]),
-    )
-
-
-def _row_to_tx(row: sqlite3.Row) -> Transaction:
-    return Transaction(
-        tx_id=row["tx_id"],
-        customer_id=row["customer_id"],
-        tx_date=date.fromisoformat(row["tx_date"]),
-        amount=float(row["amount"]),
-        tx_type=row["tx_type"],
-        category=row["category"],
-        merchant=row["merchant"],
-        description=row["description"],
-    )
-
-
-def _row_to_note(row: sqlite3.Row) -> RMInteractionNote:
-    return RMInteractionNote(
-        note_id=row["note_id"],
-        customer_id=row["customer_id"],
-        note_date=date.fromisoformat(row["note_date"]),
-        channel=row["channel"],
-        summary=row["summary"],
-        life_event_tag=row["life_event_tag"],
-        sentiment=row["sentiment"],
-    )
+# ---------------------------------------------------------------------------
+# Customer, Transaction, Note & Historical Outcome Queries
+# ---------------------------------------------------------------------------
 
 
 def fetch_customers(
@@ -239,14 +189,14 @@ def fetch_customers(
     limit: int | None = None,
     database_url: str | None = None,
 ) -> list[Customer]:
+    """Query customers with optional structured CRM filters."""
     clauses: list[str] = []
     params: list[object] = []
 
     if customer_ids is not None:
         if not customer_ids:
             return []
-        placeholders = ",".join("?" for _ in customer_ids)
-        clauses.append(f"customer_id IN ({placeholders})")
+        clauses.append(f"customer_id IN ({','.join('?' for _ in customer_ids)})")
         params.extend(customer_ids)
     if city:
         clauses.append("LOWER(city) LIKE ?")
@@ -274,13 +224,13 @@ def fetch_customers(
         clauses.append("LOWER(existing_products_json) LIKE ?")
         params.append(f"%{existing_product.strip().lower()}%")
 
-    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     limit_sql = f"LIMIT {int(limit)}" if limit is not None else ""
     sql = f"SELECT * FROM customers {where_sql} ORDER BY {order_by} {limit_sql}"
 
     with db_connection(database_url) as conn:
         rows = conn.execute(sql, params).fetchall()
-    return [_row_to_customer(r) for r in rows]
+    return [Customer.model_validate(dict(r)) for r in rows]
 
 
 def fetch_customer_by_id(customer_id: str, database_url: str | None = None) -> Customer | None:
@@ -299,7 +249,7 @@ def fetch_transactions_by_customer_ids(
     with db_connection(database_url) as conn:
         rows = conn.execute(sql, customer_ids).fetchall()
     for r in rows:
-        tx_map[r["customer_id"]].append(_row_to_tx(r))
+        tx_map[r["customer_id"]].append(Transaction.model_validate(dict(r)))
     return tx_map
 
 
@@ -314,63 +264,37 @@ def fetch_notes_by_customer_ids(
     with db_connection(database_url) as conn:
         rows = conn.execute(sql, customer_ids).fetchall()
     for r in rows:
-        note_map[r["customer_id"]].append(_row_to_note(r))
+        note_map[r["customer_id"]].append(RMInteractionNote.model_validate(dict(r)))
     return note_map
 
 
 def fetch_historical_outcomes(database_url: str | None = None) -> list[HistoricalCampaignOutcome]:
     with db_connection(database_url) as conn:
         rows = conn.execute("SELECT * FROM historical_campaign_outcomes").fetchall()
-    return [
-        HistoricalCampaignOutcome(
-            record_id=r["record_id"],
-            monthly_income=float(r["monthly_income"]),
-            avg_monthly_balance=float(r["avg_monthly_balance"]),
-            aum=float(r["aum"]),
-            credit_score=int(r["credit_score"]),
-            relationship_tenure_months=int(r["relationship_tenure_months"]),
-            dti_ratio=float(r["dti_ratio"]),
-            credit_card_utilization_pct=float(r["credit_card_utilization_pct"]),
-            big_ticket_spend_90d=float(r["big_ticket_spend_90d"]),
-            balance_trend_pct=float(r["balance_trend_pct"]),
-            has_life_event_signal=int(r["has_life_event_signal"]),
-            last_contact_days_ago=int(r["last_contact_days_ago"]),
-            existing_product_count=int(r["existing_product_count"]),
-            converted_personal_loan=int(r["converted_personal_loan"]),
-        )
-        for r in rows
-    ]
+    return [HistoricalCampaignOutcome.model_validate(dict(r)) for r in rows]
 
 
 def get_table_counts(database_url: str | None = None) -> dict[str, int]:
+    tables = {
+        "customers": "customers",
+        "transactions": "transactions",
+        "notes": "rm_interaction_notes",
+        "historical_outcomes": "historical_campaign_outcomes",
+        "kb_chunks": "knowledge_chunks",
+    }
     with db_connection(database_url) as conn:
-        return {
-            "customers": int(conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0]),
-            "transactions": int(conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]),
-            "notes": int(conn.execute("SELECT COUNT(*) FROM rm_interaction_notes").fetchone()[0]),
-            "historical_outcomes": int(
-                conn.execute("SELECT COUNT(*) FROM historical_campaign_outcomes").fetchone()[0]
-            ),
-            "kb_chunks": int(conn.execute("SELECT COUNT(*) FROM knowledge_chunks").fetchone()[0]),
-        }
+        return {k: int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]) for k, tbl in tables.items()}
+
+
+# ---------------------------------------------------------------------------
+# Hybrid Vector Knowledge Base
+# ---------------------------------------------------------------------------
 
 
 def fetch_knowledge_chunks(database_url: str | None = None) -> list[KnowledgeChunk]:
     with db_connection(database_url) as conn:
         rows = conn.execute("SELECT * FROM knowledge_chunks ORDER BY chunk_id").fetchall()
-    return [
-        KnowledgeChunk(
-            chunk_id=r["chunk_id"],
-            doc_name=r["doc_name"],
-            category=r["category"],
-            title=r["title"],
-            content=r["content"],
-            metadata_json=r["metadata_json"],
-            embedding_json=r["embedding_json"],
-            embedding_provider=r["embedding_provider"],
-        )
-        for r in rows
-    ]
+    return [KnowledgeChunk.model_validate(dict(r)) for r in rows]
 
 
 def replace_knowledge_chunks(chunks: list[KnowledgeChunk], database_url: str | None = None) -> None:
@@ -398,37 +322,23 @@ def replace_knowledge_chunks(chunks: list[KnowledgeChunk], database_url: str | N
         )
 
 
+# ---------------------------------------------------------------------------
+# UI Chat Session Persistence
+# ---------------------------------------------------------------------------
+
+
 def list_chat_sessions(limit: int = 30, database_url: str | None = None) -> list[ChatSession]:
     with db_connection(database_url) as conn:
         rows = conn.execute(
             "SELECT * FROM chat_sessions ORDER BY updated_at DESC LIMIT ?", (int(limit),)
         ).fetchall()
-    return [
-        ChatSession(
-            session_id=r["session_id"],
-            title=r["title"],
-            created_at=datetime.fromisoformat(r["created_at"]),
-            updated_at=datetime.fromisoformat(r["updated_at"]),
-            messages_json=r["messages_json"],
-        )
-        for r in rows
-    ]
+    return [ChatSession.model_validate(dict(r)) for r in rows]
 
 
 def get_chat_session(session_id: str, database_url: str | None = None) -> ChatSession | None:
     with db_connection(database_url) as conn:
-        r = conn.execute(
-            "SELECT * FROM chat_sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-    if r is None:
-        return None
-    return ChatSession(
-        session_id=r["session_id"],
-        title=r["title"],
-        created_at=datetime.fromisoformat(r["created_at"]),
-        updated_at=datetime.fromisoformat(r["updated_at"]),
-        messages_json=r["messages_json"],
-    )
+        r = conn.execute("SELECT * FROM chat_sessions WHERE session_id = ?", (session_id,)).fetchone()
+    return ChatSession.model_validate(dict(r)) if r else None
 
 
 def upsert_chat_session(
@@ -436,28 +346,26 @@ def upsert_chat_session(
 ) -> None:
     now_iso = datetime.now(timezone.utc).isoformat()
     with db_connection(database_url) as conn:
-        existing = conn.execute(
-            "SELECT session_id FROM chat_sessions WHERE session_id = ?", (session_id,)
-        ).fetchone()
-        if existing is None:
-            conn.execute(
-                """
-                INSERT INTO chat_sessions (session_id, title, created_at, updated_at, messages_json)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (session_id, title, now_iso, now_iso, messages_json),
-            )
-        else:
-            conn.execute(
-                "UPDATE chat_sessions SET messages_json = ?, updated_at = ? WHERE session_id = ?",
-                (messages_json, now_iso, session_id),
-            )
+        conn.execute(
+            """
+            INSERT INTO chat_sessions (session_id, title, created_at, updated_at, messages_json)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                messages_json = excluded.messages_json,
+                updated_at = excluded.updated_at
+            """,
+            (session_id, title, now_iso, now_iso, messages_json),
+        )
 
 
 def delete_chat_session(session_id: str, database_url: str | None = None) -> bool:
     with db_connection(database_url) as conn:
-        cur = conn.execute("DELETE FROM chat_sessions WHERE session_id = ?", (session_id,))
-        return cur.rowcount > 0
+        return conn.execute("DELETE FROM chat_sessions WHERE session_id = ?", (session_id,)).rowcount > 0
+
+
+# ---------------------------------------------------------------------------
+# External CRM Link Mapping & Sync Audit Log
+# ---------------------------------------------------------------------------
 
 
 def get_crm_contact_link(
@@ -468,14 +376,7 @@ def get_crm_contact_link(
             "SELECT * FROM crm_contact_links WHERE customer_id = ? AND provider = ?",
             (customer_id, provider),
         ).fetchone()
-    if r is None:
-        return None
-    return CRMContactLink(
-        customer_id=r["customer_id"],
-        provider=r["provider"],
-        external_contact_id=r["external_contact_id"],
-        synced_at=datetime.fromisoformat(r["synced_at"]),
-    )
+    return CRMContactLink.model_validate(dict(r)) if r else None
 
 
 def save_crm_contact_link(
@@ -506,20 +407,17 @@ def find_customer_by_external_id_or_name(
     database_url: str | None = None,
 ) -> Customer | None:
     with db_connection(database_url) as conn:
-        link_row = conn.execute(
+        link = conn.execute(
             "SELECT customer_id FROM crm_contact_links WHERE external_contact_id = ? AND provider = ?",
             (external_contact_id, provider),
         ).fetchone()
-        if link_row is not None:
-            return fetch_customer_by_id(link_row["customer_id"], database_url=database_url)
-
-        name_row = conn.execute(
+        if link is not None:
+            return fetch_customer_by_id(link["customer_id"], database_url=database_url)
+        row = conn.execute(
             "SELECT * FROM customers WHERE LOWER(full_name) = ? LIMIT 1",
             (full_name.strip().lower(),),
         ).fetchone()
-        if name_row is not None:
-            return _row_to_customer(name_row)
-    return None
+    return Customer.model_validate(dict(row)) if row else None
 
 
 def upsert_customer_from_crm(customer: Customer, database_url: str | None = None) -> None:
@@ -541,55 +439,32 @@ def upsert_customer_from_crm(customer: Customer, database_url: str | None = None
                 monthly_income = excluded.monthly_income
             """,
             (
-                customer.customer_id,
-                customer.full_name,
-                customer.phone_masked,
-                customer.age,
-                customer.city,
-                customer.occupation,
-                customer.employer_tier,
-                customer.monthly_income,
-                customer.avg_monthly_balance,
-                customer.aum,
-                customer.credit_score,
-                customer.relationship_tenure_months,
-                customer.existing_products_json,
-                customer.existing_emi_monthly,
-                customer.credit_card_utilization_pct,
-                1 if customer.whatsapp_opt_in else 0,
-                1 if customer.dnd_registered else 0,
-                customer.preferred_language,
-                customer.preferred_channel,
-                customer.rm_assigned,
-                customer.last_contact_days_ago,
+                customer.customer_id, customer.full_name, customer.phone_masked, customer.age,
+                customer.city, customer.occupation, customer.employer_tier, customer.monthly_income,
+                customer.avg_monthly_balance, customer.aum, customer.credit_score,
+                customer.relationship_tenure_months, customer.existing_products_json,
+                customer.existing_emi_monthly, customer.credit_card_utilization_pct,
+                int(customer.whatsapp_opt_in), int(customer.dnd_registered),
+                customer.preferred_language, customer.preferred_channel,
+                customer.rm_assigned, customer.last_contact_days_ago,
             ),
         )
 
 
 def insert_rm_note_if_new(note: RMInteractionNote, database_url: str | None = None) -> bool:
     with db_connection(database_url) as conn:
-        existing = conn.execute(
-            "SELECT note_id FROM rm_interaction_notes WHERE note_id = ?", (note.note_id,)
-        ).fetchone()
-        if existing is not None:
-            return False
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO rm_interaction_notes (
+            INSERT OR IGNORE INTO rm_interaction_notes (
                 note_id, customer_id, note_date, channel, summary, life_event_tag, sentiment
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                note.note_id,
-                note.customer_id,
-                note.note_date.isoformat(),
-                note.channel,
-                note.summary,
-                note.life_event_tag,
-                note.sentiment,
+                note.note_id, note.customer_id, note.note_date.isoformat(),
+                note.channel, note.summary, note.life_event_tag, note.sentiment,
             ),
         )
-        return True
+        return cur.rowcount > 0
 
 
 def record_crm_audit(
@@ -621,17 +496,4 @@ def fetch_crm_audit_logs(limit: int = 25, database_url: str | None = None) -> li
         rows = conn.execute(
             "SELECT * FROM crm_sync_audit ORDER BY created_at DESC LIMIT ?", (int(limit),)
         ).fetchall()
-    return [
-        CRMSyncAudit(
-            audit_id=r["audit_id"],
-            provider=r["provider"],
-            direction=r["direction"],
-            action=r["action"],
-            customer_id=r["customer_id"],
-            external_id=r["external_id"],
-            status=r["status"],
-            details_json=r["details_json"],
-            created_at=datetime.fromisoformat(r["created_at"]),
-        )
-        for r in rows
-    ]
+    return [CRMSyncAudit.model_validate(dict(r)) for r in rows]

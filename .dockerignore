@@ -8,6 +8,5 @@ __pycache__
 .pytest_cache
 data/*.db
 data/*.db-*
-data/*.joblib
-data/*.pkl
+data/*.json
 Agentic AI for Banking CRM-1 4.pdf
